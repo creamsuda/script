@@ -24,8 +24,8 @@ jobs:
             password_secret: BBXY_PASSWORD
 
           - name: Account 2
-            email_secret: BBXY_EMAIL_2
-            password_secret: BBXY_PASSWORD_2
+            email_secret: BBXY_EMAIL_02
+            password_secret: BBXY_PASSWORD_02
 
     steps:
       - name: Checkout repository
