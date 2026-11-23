@@ -1,8 +1,8 @@
+
 name: BBXY Daily Check-in
 
 on:
   schedule:
-    # GitHub Actions cron uses UTC. 01:05 UTC = 09:05 Asia/Shanghai.
     - cron: "5 1 * * *"
   workflow_dispatch:
 
@@ -11,8 +11,21 @@ permissions:
 
 jobs:
   checkin:
+    name: BBXY ${{ matrix.account.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
+    strategy:
+      fail-fast: false
+      matrix:
+        account:
+          - name: Account 1
+            email_secret: 15464899@qq.com
+            password_secret: qq15464899
+
+          - name: Account 2
+            email_secret: 339839519@qq.com
+            password_secret: qq339839519
 
     steps:
       - name: Checkout repository
@@ -25,6 +38,6 @@ jobs:
 
       - name: Run BBXY check-in
         env:
-          BBXY_EMAIL: ${{ secrets.BBXY_EMAIL }}
-          BBXY_PASSWORD: ${{ secrets.BBXY_PASSWORD }}
+          BBXY_EMAIL: ${{ secrets[matrix.account.email_secret] }}
+          BBXY_PASSWORD: ${{ secrets[matrix.account.password_secret] }}
         run: python bbxy/checkin.py
