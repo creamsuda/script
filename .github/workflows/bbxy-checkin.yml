@@ -20,12 +20,12 @@ jobs:
       matrix:
         account:
           - name: Account 1
-            email_secret: 15464899@qq.com
-            password_secret: qq15464899
+            email_secret: BBXY_EMAIL
+            password_secret: BBXY_PASSWORD
 
           - name: Account 2
-            email_secret: 339839519@qq.com
-            password_secret: qq339839519
+            email_secret: BBXY_EMAIL_2
+            password_secret: BBXY_PASSWORD_2
 
     steps:
       - name: Checkout repository
