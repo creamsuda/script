@@ -3,7 +3,9 @@ name: BBXY Daily Check-in
 
 on:
   schedule:
-    - cron: "5 1 * * *"
+    # UTC times below correspond to Beijing 09:17, 13:17 and 20:17.
+    # Retry later in the day if GitHub delays or drops a scheduled event.
+    - cron: "17 1,5,12 * * *"
   workflow_dispatch:
 
 permissions:
