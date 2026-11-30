@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BBXY daily check-in.
+"""BBXY daily check-in using the current API.
 
-Credentials are read from environment variables:
+Credentials are read from:
 - BBXY_EMAIL
 - BBXY_PASSWORD
 """
@@ -11,38 +11,31 @@ from __future__ import annotations
 import json
 import os
 import sys
-import uuid
-from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPCookieProcessor, Request, build_opener
+from urllib.request import Request, build_opener
 
 BASE_URL = "https://cn4.cardsakura.buzz"
-LOGIN_URL = f"{BASE_URL}/v2/login"
-CHECKIN_URL = f"{BASE_URL}/user/checkin"
+API_BASE = f"{BASE_URL}/api/v1"
+LOGIN_URL = f"{API_BASE}/bbxy/passport/login"
+CHECKIN_URL = f"{API_BASE}/bbxy/checkin"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/150.0.0.0 Safari/537.36"
 )
 TIMEOUT = 30
+SENSITIVE_KEYS = {"auth_data", "token", "access_token", "refresh_token", "password", "passwd"}
 
 
-def build_multipart(fields: dict[str, str]) -> tuple[bytes, str]:
-    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-    parts: list[bytes] = []
-
-    for name, value in fields.items():
-        parts.extend(
-            [
-                f"--{boundary}\r\n".encode(),
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
-                value.encode("utf-8"),
-                b"\r\n",
-            ]
-        )
-
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts), boundary
+def sanitize(value):
+    if isinstance(value, dict):
+        return {
+            key: ("***" if str(key).lower() in SENSITIVE_KEYS else sanitize(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [sanitize(item) for item in value]
+    return value
 
 
 def parse_json(raw: bytes) -> dict:
@@ -57,62 +50,90 @@ def parse_json(raw: bytes) -> dict:
     return data
 
 
-def request_json(opener, request: Request) -> dict:
+def post_json(url: str, payload: dict, token: str = "") -> dict:
+    headers = {
+        "Accept": "application/json",
+        "Content-Language": "zh-CN",
+        "Content-Type": "application/json",
+        "Origin": BASE_URL,
+        "Referer": f"{BASE_URL}/user" if token else f"{BASE_URL}/v2/login",
+        "User-Agent": USER_AGENT,
+    }
+    if token:
+        # BBXY's current frontend stores auth_data and sends it directly.
+        headers["Authorization"] = token
+
+    request = Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+
     try:
-        with opener.open(request, timeout=TIMEOUT) as response:
+        with build_opener().open(request, timeout=TIMEOUT) as response:
             return parse_json(response.read())
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body[:500]}") from exc
+        try:
+            parsed = json.loads(body)
+            body = json.dumps(sanitize(parsed), ensure_ascii=False)
+        except json.JSONDecodeError:
+            body = body[:500]
+        raise RuntimeError(f"HTTP {exc.code} at {exc.geturl()}: {body}") from exc
     except URLError as exc:
         raise RuntimeError(f"Network error: {exc.reason}") from exc
 
 
-def login(opener, email: str, password: str) -> dict:
-    body, boundary = build_multipart(
-        {
-            "email": email,
-            "passwd": password,
-            "code_2fa": "",
-            "2fa-code": "",
-        }
-    )
+def login(email: str, password: str) -> str:
+    result = post_json(LOGIN_URL, {"email": email, "password": password})
+    data = result.get("data")
 
-    request = Request(
-        LOGIN_URL,
-        data=body,
-        method="POST",
-        headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Origin": BASE_URL,
-            "Referer": LOGIN_URL,
-            "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
-        },
-    )
-    return request_json(opener, request)
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            "Login response does not contain a data object: "
+            + json.dumps(sanitize(result), ensure_ascii=False)[:500]
+        )
 
+    if data.get("second_factor"):
+        raise RuntimeError(
+            "BBXY account requires two-factor authentication; "
+            "daily password-only check-in cannot continue."
+        )
 
-def checkin(opener) -> dict:
-    request = Request(
-        CHECKIN_URL,
-        data=b"",
-        method="POST",
-        headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Origin": BASE_URL,
-            "Referer": f"{BASE_URL}/user",
-            "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
-        },
-    )
-    return request_json(opener, request)
+    token = str(data.get("auth_data") or "").strip()
+    if not token:
+        raise RuntimeError(
+            "Login succeeded but auth_data is missing: "
+            + json.dumps(sanitize(result), ensure_ascii=False)[:500]
+        )
+
+    print("BBXY login succeeded.")
+    return token
 
 
-def is_already_checked_in(message: str) -> bool:
+def checkin(token: str) -> tuple[str, str]:
+    result = post_json(CHECKIN_URL, {}, token=token)
+    data = result.get("data")
+
+    if isinstance(data, dict):
+        code = str(data.get("code") or "").lower()
+        message = str(data.get("msg") or data.get("message") or "")
+        if code in {"ok", "already"}:
+            return code, message
+
+    # Keep compatibility with the previous endpoint response format.
+    message = str(result.get("msg") or result.get("message") or "")
+    if result.get("ret") == 1:
+        return "ok", message
+
     normalized = message.lower()
-    return any(keyword in normalized for keyword in ("已签到", "已经签到", "重复签到", "already"))
+    if any(word in normalized for word in ("已签到", "已经签到", "重复签到", "already")):
+        return "already", message
+
+    raise RuntimeError(
+        "Check-in failed: " + json.dumps(sanitize(result), ensure_ascii=False)[:1000]
+    )
 
 
 def main() -> int:
@@ -120,27 +141,21 @@ def main() -> int:
     password = os.getenv("BBXY_PASSWORD", "")
 
     if not email or not password:
-        print("ERROR: BBXY_EMAIL and BBXY_PASSWORD must be configured.", file=sys.stderr)
+        print(
+            "ERROR: BBXY_EMAIL and BBXY_PASSWORD must be configured.",
+            file=sys.stderr,
+        )
         return 2
 
-    cookie_jar = CookieJar()
-    opener = build_opener(HTTPCookieProcessor(cookie_jar))
-
     try:
-        login_result = login(opener, email, password)
-        print(f"Login response: {json.dumps(login_result, ensure_ascii=False)}")
-        if login_result.get("ret") != 1:
-            raise RuntimeError(f"Login failed: {login_result.get('msg', 'unknown error')}")
+        token = login(email, password)
+        code, message = checkin(token)
 
-        checkin_result = checkin(opener)
-        print(f"Check-in response: {json.dumps(checkin_result, ensure_ascii=False)}")
-
-        message = str(checkin_result.get("msg", ""))
-        if checkin_result.get("ret") == 1 or is_already_checked_in(message):
+        if code == "already":
+            print(f"BBXY already checked in today: {message or 'already checked in'}")
+        else:
             print(f"BBXY check-in succeeded: {message or 'success'}")
-            return 0
-
-        raise RuntimeError(f"Check-in failed: {message or checkin_result}")
+        return 0
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
